@@ -2,7 +2,7 @@
 namespace editor
 
 fn byte_at(s: str, i: u64) -> u8 {
-    std.bytes.of_str(s)[i]
+    s.byte(i)
 }
 
 fn is_continuation(b: u8) -> bool {
@@ -128,7 +128,8 @@ fn class_at(s: str, at: u64) -> u8 {
     if b == '_' {
         return 1u8
     }
-    let c = try { std.bytes.decode_utf8_at(std.bytes.of_str(s), at)?.c } catch { std.Malformed { .. } => return 2u8 }
+    let bytes: [u8] = s
+    let c = try { std.bytes.decode_utf8_at(bytes, at)?.c } catch { std.Malformed { .. } => return 2u8 }
     if std.text.is_alphanumeric(c) {
         1u8
     } else if std.text.is_whitespace(c) {

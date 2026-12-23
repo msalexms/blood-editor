@@ -113,8 +113,9 @@ fn matches_case(text: str, at: u64, query: str, match_case: bool) -> bool {
     if match_case {
         return text.matches_at(at, query)
     }
-    let hay = std.bytes.of_str(text)
-    let needle = std.bytes.of_str(query)
+    // Views, not `std.bytes.of_str`: that copies the whole string at every position scanned.
+    let hay: [u8] = text
+    let needle: [u8] = query
     let i: u64 = 0
     while i < needle.len() {
         if lower_ascii(hay[at + i]) != lower_ascii(needle[i]) {

@@ -496,3 +496,32 @@ test "save rules trim and end with a newline" {
     let keep = make("a ")
     assert keep.prepare_save(false, false) == "a "
 }
+
+/// Large enough that copying the text at every byte read would take minutes.
+test "large texts are searched and walked in linear time" {
+    let lines: u64 = 40000
+    let line = "let Value = ñandú { x }\n"
+    let text = line.repeat(lines)
+    let e = make(text)
+    assert e.count_matches("value", false) == lines
+    assert e.count_matches("VALUE", true) == 0
+    assert find_in(text, "zzz", 0, false, true, true).is_none()
+    assert find_in(text, "zzz", text.len(), false, false, true).is_none()
+    e.move_doc_end(false)
+    let (last, column) = e.line_column()
+    assert last == lines + 1 && column == 1
+    e.goto_line(lines)
+    assert e.cursor() == text.len() - line.len()
+    assert e.replace_all("VALUE", "other", false) == lines
+    assert e.count_matches("other", true) == lines
+    e.select_all()
+    assert e.toggle_comment("//")
+    assert e.count_matches("// let", true) == lines
+    let nested = make("{${"x".repeat(1000000)}}")
+    let .Some(pair) = nested.matching_bracket() else {
+        assert false
+        return
+    }
+    let (open, close) = pair
+    assert open == 0 && close == 1000001
+}

@@ -10,7 +10,7 @@ In your `package.blood` (replace `OWNER` with the account that hosts the reposit
 
 ```blood
 deps: [
-    Dep { name: "editor", source: .Git { url: "https://github.com/OWNER/blood-editor", tag: "v0.1.0" } }
+    Dep { name: "editor", source: .Git { url: "https://github.com/OWNER/blood-editor", tag: "v0.1.1" } }
 ]
 ```
 
