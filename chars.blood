@@ -1,0 +1,168 @@
+/// Byte and character helpers shared by the rest of the library.
+namespace editor
+
+fn byte_at(s: str, i: u64) -> u8 {
+    std.bytes.of_str(s)[i]
+}
+
+fn is_continuation(b: u8) -> bool {
+    b >= 128u8 && b < 192u8
+}
+
+/// The nearest character boundary at or before `at`.
+fn floor_boundary(s: str, at: u64) -> u64 {
+    if at >= s.len() {
+        return s.len()
+    }
+    let i = at
+    while i > 0 && is_continuation(byte_at(s, i)) {
+        i = i - 1
+    }
+    i
+}
+
+fn next_boundary(s: str, at: u64) -> u64 {
+    if at >= s.len() {
+        return s.len()
+    }
+    let i = at + 1
+    while i < s.len() && is_continuation(byte_at(s, i)) {
+        i = i + 1
+    }
+    i
+}
+
+fn prev_boundary(s: str, at: u64) -> u64 {
+    if at == 0 {
+        return 0
+    }
+    floor_boundary(s, at - 1)
+}
+
+fn is_one_char(s: str) -> bool {
+    !s.is_empty() && next_boundary(s, 0) == s.len()
+}
+
+/// Characters in `s[from..to]`.
+fn count_chars(s: str, from: u64, to: u64) -> u64 {
+    let n: u64 = 0
+    let i = from
+    while i < to {
+        if !is_continuation(byte_at(s, i)) {
+            n = n + 1
+        }
+        i = i + 1
+    }
+    n
+}
+
+/// The position `chars` characters after `from`, not passing `limit`.
+fn advance_chars(s: str, from: u64, chars: u64, limit: u64) -> u64 {
+    let i = from
+    let n: u64 = 0
+    while n < chars && i < limit {
+        i = next_boundary(s, i)
+        n = n + 1
+    }
+    i
+}
+
+fn line_start(s: str, at: u64) -> u64 {
+    let i = at
+    while i > 0 && byte_at(s, i - 1) != '\n' {
+        i = i - 1
+    }
+    i
+}
+
+fn line_end(s: str, at: u64) -> u64 {
+    let i = at
+    while i < s.len() && byte_at(s, i) != '\n' {
+        i = i + 1
+    }
+    i
+}
+
+fn is_blank_byte(b: u8) -> bool {
+    b == ' ' || b == '\t'
+}
+
+/// The end of the run of spaces and tabs starting at `from`, not passing `limit`.
+fn skip_indent(s: str, from: u64, limit: u64) -> u64 {
+    let i = from
+    while i < limit && is_blank_byte(byte_at(s, i)) {
+        i = i + 1
+    }
+    i
+}
+
+fn min_u64(a: u64, b: u64) -> u64 {
+    if a < b { a } else { b }
+}
+
+fn into_text(b: std.bytes.Bytes) -> str {
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+fn splice(s: str, from: u64, to: u64, ins: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() - (to - from) + ins.len())
+    out.push_str(s[0..from])
+    out.push_str(ins)
+    out.push_str(s[to..s.len()])
+    into_text(out)
+}
+
+/// An owned copy of `s` with `\n` line breaks only.
+fn normalize(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    out.push_str(s.replace("\r\n", "\n"))
+    into_text(out)
+}
+
+/// 0 for white space, 1 for word characters (letters, digits, `_`), 2 for the rest.
+fn class_at(s: str, at: u64) -> u8 {
+    let b = byte_at(s, at)
+    if b == ' ' || b == '\t' || b == '\n' || b == '\r' {
+        return 0u8
+    }
+    if b == '_' {
+        return 1u8
+    }
+    let c = try { std.bytes.decode_utf8_at(std.bytes.of_str(s), at)?.c } catch { std.Malformed { .. } => return 2u8 }
+    if std.text.is_alphanumeric(c) {
+        1u8
+    } else if std.text.is_whitespace(c) {
+        0u8
+    } else {
+        2u8
+    }
+}
+
+/// Skips white space, then one run of word or punctuation characters.
+fn word_right(s: str, at: u64) -> u64 {
+    let i = at
+    while i < s.len() && class_at(s, i) == 0u8 {
+        i = next_boundary(s, i)
+    }
+    if i < s.len() {
+        let class = class_at(s, i)
+        while i < s.len() && class_at(s, i) == class {
+            i = next_boundary(s, i)
+        }
+    }
+    i
+}
+
+fn word_left(s: str, at: u64) -> u64 {
+    let i = at
+    while i > 0 && class_at(s, prev_boundary(s, i)) == 0u8 {
+        i = prev_boundary(s, i)
+    }
+    if i > 0 {
+        let class = class_at(s, prev_boundary(s, i))
+        while i > 0 && class_at(s, prev_boundary(s, i)) == class {
+            i = prev_boundary(s, i)
+        }
+    }
+    i
+}

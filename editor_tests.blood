@@ -1,0 +1,498 @@
+namespace editor
+
+fn make(s: str) -> Editor {
+    Editor.new(s, Config.default())
+}
+
+/// A buffer from `s`, where `|` marks the cursor and an optional `^` the anchor.
+fn at(s: str) -> Editor {
+    let caret = s.find_sub_in(0, s.len(), "|") ?? 0
+    let mark = s.find_sub_in(0, s.len(), "^")
+    let e = make(s.replace("|", "").replace("^", ""))
+    if mark is .Some(m) {
+        let anchor = if m > caret { m - 1 } else { m }
+        let cursor = if m < caret { caret - 1 } else { caret }
+        e.select(anchor, cursor)
+    } else {
+        e.set_cursor(caret)
+    }
+    e
+}
+
+/// The text with the selection marked the same way.
+fn show(e: Editor) -> str {
+    let t = e.text()
+    let c = e.cursor()
+    let a = e.anchor()
+    if a == c {
+        "${t[0..c]}|${t[c..t.len()]}"
+    } else if a < c {
+        "${t[0..a]}^${t[a..c]}|${t[c..t.len()]}"
+    } else {
+        "${t[0..c]}|${t[c..a]}^${t[a..t.len()]}"
+    }
+}
+
+fn type_chars(mut e: Editor, s: str) {
+    let i: u64 = 0
+    while i < s.len() {
+        let next = next_boundary(s, i)
+        e.insert(s[i..next])
+        i = next
+    }
+}
+
+test "test helpers round trip" {
+    assert show(at("ab|cd")) == "ab|cd"
+    assert show(at("a^bc|d")) == "a^bc|d"
+    assert show(at("a|bc^d")) == "a|bc^d"
+}
+
+test "crlf is preserved and positions ignore it" {
+    let e = make("a\r\nb\r\n")
+    assert e.is_crlf()
+    assert e.text() == "a\nb\n"
+    assert e.to_text() == "a\r\nb\r\n"
+    assert !e.is_dirty()
+    e.set_cursor(2)
+    e.insert("x\r\ny\n")
+    assert e.to_text() == "a\r\nx\r\ny\r\nb\r\n"
+}
+
+test "lf stays lf and a lone carriage return survives" {
+    let e = make("a\rb\nc")
+    assert !e.is_crlf()
+    assert e.to_text() == "a\rb\nc"
+}
+
+test "dirty follows the saved text" {
+    let e = make("x")
+    e.insert("y")
+    assert e.is_dirty()
+    assert e.undo()
+    assert !e.is_dirty()
+    assert e.redo()
+    e.mark_saved()
+    assert !e.is_dirty()
+}
+
+test "selection is clamped to character boundaries" {
+    let e = make("añ€😀")
+    e.set_cursor(2)
+    assert e.cursor() == 1
+    e.set_cursor(5)
+    assert e.cursor() == 3
+    e.select(8, 999)
+    assert e.anchor() == 6
+    assert e.cursor() == 10
+    assert e.selected_text() == "😀"
+}
+
+test "left, right, backspace and delete take whole characters" {
+    let e = make("añ€😀")
+    e.move_right(false)
+    e.move_right(false)
+    assert e.cursor() == 3
+    e.move_right(false)
+    assert e.cursor() == 6
+    e.move_right(false)
+    e.move_right(false)
+    assert e.cursor() == 10
+    e.move_left(false)
+    assert e.cursor() == 6
+    assert e.delete_forward()
+    assert e.text() == "añ€"
+    assert e.backspace()
+    assert e.text() == "añ"
+    assert e.backspace()
+    assert e.text() == "a"
+    assert !e.delete_forward()
+    e.set_cursor(0)
+    assert !e.backspace()
+}
+
+test "moving collapses or extends the selection" {
+    let e = at("a^bcd|e")
+    e.move_left(false)
+    assert show(e) == "a|bcde"
+    let f = at("a^bcd|e")
+    f.move_right(false)
+    assert show(f) == "abcd|e"
+    f.move_left(true)
+    assert show(f) == "abc|d^e"
+    f.select_all()
+    assert f.selected_text() == "abcde"
+    f.insert("z")
+    assert show(f) == "z|"
+}
+
+test "word movement over words, punctuation, accents and lines" {
+    let e = make("año_1 += foo()\n  bar")
+    e.move_word_right(false)
+    assert e.cursor() == 6
+    e.move_word_right(false)
+    assert e.cursor() == 9
+    e.move_word_right(false)
+    assert e.cursor() == 13
+    e.move_word_right(false)
+    assert e.cursor() == 15
+    e.move_word_right(false)
+    assert e.cursor() == 21
+    e.move_word_left(false)
+    assert e.cursor() == 18
+    e.move_word_left(false)
+    assert e.cursor() == 13
+    e.move_word_left(true)
+    assert e.selected_text() == "foo"
+}
+
+test "word deletion" {
+    let e = at("one two| three")
+    assert e.delete_word_left()
+    assert show(e) == "one | three"
+    assert e.delete_word_right()
+    assert show(e) == "one |"
+    assert !e.delete_word_right()
+}
+
+test "line start and end, document start and end" {
+    let e = at("ab\ncd|e\nf")
+    e.move_line_start(false)
+    assert show(e) == "ab\n|cde\nf"
+    e.move_line_end(true)
+    assert show(e) == "ab\n^cde|\nf"
+    e.move_doc_start(false)
+    assert e.cursor() == 0
+    e.move_doc_end(false)
+    assert e.cursor() == 8
+}
+
+test "vertical movement keeps the column through short lines" {
+    let e = at("ñññ|ñ\nx\nabcdef")
+    e.move_down(false)
+    assert show(e) == "ññññ\nx|\nabcdef"
+    e.move_down(false)
+    assert show(e) == "ññññ\nx\nabc|def"
+    e.move_up(false)
+    e.move_up(false)
+    assert show(e) == "ñññ|ñ\nx\nabcdef"
+    e.move_up(false)
+    assert e.cursor() == 0
+    e.goto_line(3)
+    e.move_down(false)
+    assert e.cursor() == e.text().len()
+}
+
+test "goto line, line and column, line count" {
+    let e = make("a\nñb\n")
+    assert e.line_count() == 3
+    e.goto_line(2)
+    e.move_right(false)
+    let (line, column) = e.line_column()
+    assert line == 2 && column == 2
+    e.goto_line(99)
+    assert e.cursor() == 6
+    e.goto_line(0)
+    assert e.cursor() == 0
+}
+
+test "typing undoes a word at a time" {
+    let e = make("")
+    type_chars(mut e, "héllo wörld")
+    assert e.text() == "héllo wörld"
+    assert e.undo()
+    assert show(e) == "héllo |"
+    assert e.undo()
+    assert show(e) == "|"
+    assert !e.undo()
+    assert e.redo()
+    assert e.redo()
+    assert show(e) == "héllo wörld|"
+    assert !e.redo()
+}
+
+test "moving the cursor splits typing into separate steps" {
+    let e = make("")
+    type_chars(mut e, "ab")
+    e.move_left(false)
+    e.move_right(false)
+    type_chars(mut e, "cd")
+    assert e.undo()
+    assert e.text() == "ab"
+}
+
+test "runs of backspace and delete undo together" {
+    let e = at("abcñ|def")
+    let _ = e.backspace()
+    let _ = e.backspace()
+    let _ = e.delete_forward()
+    let _ = e.delete_forward()
+    assert show(e) == "ab|f"
+    assert e.undo()
+    assert show(e) == "ab|def"
+    assert e.undo()
+    assert show(e) == "abcñ|def"
+    assert e.redo()
+    assert e.redo()
+    assert show(e) == "ab|f"
+}
+
+test "paste and typing over a selection" {
+    let e = at("a^bc|d")
+    e.insert("X")
+    type_chars(mut e, "Y")
+    assert show(e) == "aXY|d"
+    e.insert("12")
+    assert e.undo()
+    assert show(e) == "aXY|d"
+    assert e.undo()
+    assert show(e) == "a^bc|d"
+}
+
+test "a new edit drops the redo steps" {
+    let e = make("")
+    e.insert("one")
+    assert e.undo()
+    assert e.can_redo()
+    e.insert("two")
+    assert !e.can_redo()
+    assert e.can_undo()
+}
+
+test "the undo history is capped" {
+    let e = make("")
+    let i: u64 = 0
+    while i < UNDO_LIMIT + 5 {
+        e.insert("ab")
+        i = i + 1
+    }
+    let n: u64 = 0
+    while e.undo() {
+        n = n + 1
+    }
+    assert n == UNDO_LIMIT
+    assert e.text().len() == 10
+}
+
+test "newline keeps the indent" {
+    let e = at("  ab|cd")
+    e.newline()
+    assert show(e) == "  ab\n  |cd"
+    let f = at("  |  x")
+    f.newline()
+    assert show(f) == "  \n  |  x"
+}
+
+test "newline opens blocks" {
+    let e = at("  foo {|}")
+    e.newline()
+    assert show(e) == "  foo {\n      |\n  }"
+    let f = at("def f():|")
+    f.newline()
+    assert show(f) == "def f():\n    |"
+    let g = at("call(|x")
+    g.newline()
+    assert show(g) == "call(\n    |x"
+    assert g.undo()
+    assert show(g) == "call(|x"
+}
+
+test "newline without auto indent" {
+    let e = Editor.new("  {", Config { tab_width: 4, use_spaces: true, auto_indent: false })
+    e.set_cursor(3)
+    e.newline()
+    assert show(e) == "  {\n|"
+}
+
+test "tab goes to the next stop counted in characters" {
+    let e = at("ñ|")
+    assert e.indent()
+    assert show(e) == "ñ   |"
+    let tabs = Editor.new("a", Config { tab_width: 4, use_spaces: false, auto_indent: true })
+    assert tabs.indent()
+    assert show(tabs) == "\t|a"
+}
+
+test "indent and outdent a block" {
+    let e = at("^a\n\nb|\nc")
+    assert e.indent()
+    assert show(e) == "^    a\n\n    b|\nc"
+    assert e.outdent()
+    assert show(e) == "^a\n\nb|\nc"
+    assert !e.outdent()
+}
+
+test "outdent with no selection keeps the cursor on its text" {
+    let e = at("      ab|c")
+    assert e.outdent()
+    assert show(e) == "  ab|c"
+    let f = at("\tx\n |   y")
+    assert f.outdent()
+    assert show(f) == "\tx\n|y"
+}
+
+test "toggle comment at the smallest indent" {
+    let e = at("^  a\n\n    b\n|")
+    assert e.toggle_comment("//")
+    assert e.text() == "  // a\n\n  //   b\n"
+    assert e.toggle_comment("//")
+    assert e.text() == "  a\n\n    b\n"
+    assert !e.toggle_comment("")
+    let blank = make("   ")
+    assert !blank.toggle_comment("#")
+}
+
+test "toggle comment comments a partly commented block and accepts no space" {
+    let e = at("^#a\nb|")
+    assert e.toggle_comment("#")
+    assert e.text() == "# #a\n# b"
+    let f = at("--x|")
+    assert f.toggle_comment("--")
+    assert f.text() == "x"
+}
+
+test "duplicate lines" {
+    let e = at("1\n2|\n3")
+    e.duplicate_lines()
+    assert show(e) == "1\n2\n2|\n3"
+    let f = at("^ñ\nb\n|c")
+    f.duplicate_lines()
+    assert f.text() == "ñ\nb\nñ\nb\nc"
+    assert f.selected_text() == "ñ\nb\n"
+}
+
+test "delete lines" {
+    let e = at("1\n2|\n3")
+    assert e.delete_lines()
+    assert show(e) == "1\n|3"
+    assert e.delete_lines()
+    assert show(e) == "1|"
+    assert e.delete_lines()
+    assert show(e) == "|"
+    assert !e.delete_lines()
+}
+
+test "move lines up and down" {
+    let e = at("1|\n2\n3")
+    assert !e.move_lines_up()
+    assert e.move_lines_down()
+    assert show(e) == "2\n1|\n3"
+    assert e.move_lines_down()
+    assert show(e) == "2\n3\n1|"
+    assert !e.move_lines_down()
+    assert e.move_lines_up()
+    assert show(e) == "2\n1|\n3"
+}
+
+test "moving a selection that ends at a line start past the last line" {
+    let e = at("^aa\n|b")
+    assert e.move_lines_down()
+    assert e.text() == "b\naa"
+    assert e.selected_text() == "aa"
+    assert e.move_lines_up()
+    assert show(e) == "^aa|\nb"
+}
+
+test "find forward, backward and wrap" {
+    let text = "Alpha beta ALPHA gamma aLpHa"
+    assert make(text).count_matches("alpha", false) == 3
+    assert make(text).count_matches("ALPHA", true) == 1
+    let e = make(text)
+    assert e.find("alpha", false, true)
+    assert e.anchor() == 0 && e.cursor() == 5
+    assert e.find("alpha", false, true)
+    assert e.anchor() == 11
+    assert e.find("alpha", false, true)
+    assert e.anchor() == 23
+    assert e.find("alpha", false, true)
+    assert e.anchor() == 0
+    assert e.find("alpha", false, false)
+    assert e.anchor() == 23
+    assert !e.find("zeta", false, true)
+    assert e.anchor() == 23
+    assert !e.find("", false, true)
+}
+
+test "find without wrapping" {
+    assert find_in("Foo foo", "foo", 5, false, true, false).is_none()
+    assert find_in("Foo foo", "foo", 2, false, false, false).is_none()
+    assert find_in("xyz a", "alpha", 0, false, true, true).is_none()
+    let .Some(m) = find_in("ñandú ÑANDÚ", "andú", 2, false, true, false) else {
+        assert false
+        return
+    }
+    let (start, end) = m
+    assert start == 2
+    assert end - start == 5
+}
+
+test "case folding is ascii only" {
+    assert make("ñ Ñ").count_matches("ñ", false) == 1
+}
+
+test "replace next" {
+    let e = make("x.x.x")
+    assert !e.replace_next("x", "ññ", true)
+    assert e.anchor() == 0 && e.cursor() == 1
+    assert e.replace_next("x", "ññ", true)
+    assert e.text() == "ññ.x.x"
+    assert e.selected_text() == "x"
+    assert e.undo()
+    assert e.text() == "x.x.x"
+}
+
+test "replace all is one undo step and keeps the cursor in place" {
+    let e = at("aXb|x")
+    assert e.replace_all("x", "--", false) == 2
+    assert show(e) == "a--b|--"
+    assert e.undo()
+    assert show(e) == "aXb|x"
+    assert e.replace_all("x", "-", true) == 1
+    assert e.replace_all("q", "-", true) == 0
+    assert e.replace_all("", "-", true) == 0
+    let f = make("aaaa")
+    assert f.replace_all("aa", "a", true) == 2
+    assert f.text() == "aa"
+}
+
+test "replace across crlf line breaks" {
+    let e = make("a\r\nb")
+    assert e.replace_all("a\r\nb", "c\r\nd", true) == 1
+    assert e.to_text() == "c\r\nd"
+}
+
+test "bracket matching" {
+    let e = at("|f(a[1], {ñ: (2)})")
+    assert e.matching_bracket().is_none()
+    e.set_cursor(1)
+    let .Some(outer) = e.matching_bracket() else {
+        assert false
+        return
+    }
+    let (open, close) = outer
+    assert open == 1 && close == e.text().len() - 1
+    e.set_cursor(e.text().len())
+    let .Some(back) = e.matching_bracket() else {
+        assert false
+        return
+    }
+    let (from, to) = back
+    assert from == close && to == 1
+    let lone = at("(|")
+    assert lone.matching_bracket().is_none()
+    let other = at("|)")
+    assert other.matching_bracket().is_none()
+}
+
+test "save rules trim and end with a newline" {
+    let e = make("a  \r\nbb \t\r\nc")
+    e.set_cursor(8)
+    assert e.prepare_save(true, true) == "a\r\nbb\r\nc\r\n"
+    assert show(e) == "a\nbb|\nc\n"
+    assert e.undo()
+    assert show(e) == "a  \nbb \t|\nc"
+    let empty = make("")
+    assert empty.prepare_save(true, true) == ""
+    let keep = make("a ")
+    assert keep.prepare_save(false, false) == "a "
+}

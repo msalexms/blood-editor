@@ -1,0 +1,349 @@
+/// The text buffer, its selection and every edit, with undo and redo.
+///
+/// The text is held with `\n` line breaks only; a CRLF file is turned back into CRLF by
+/// `to_text`. Every position is a byte offset into `text()` that lies on a UTF-8 character
+/// boundary; positions passed in are clamped and rounded down to one.
+namespace editor
+
+/// Undo steps kept; the oldest is dropped beyond this.
+pub const UNDO_LIMIT: u64 = 100
+
+const OTHER: u8 = 0
+const TYPING: u8 = 1
+const BACKSPACE: u8 = 2
+const FORWARD_DELETE: u8 = 3
+
+/// Indentation settings.
+pub struct Config {
+    /// Columns per indentation level, clamped to 1..=16 when used.
+    tab_width: u64
+    use_spaces: bool
+    /// `newline` keeps the indent and opens a level after `{ [ ( :`.
+    auto_indent: bool
+}
+
+pub fn Config.default() -> Config {
+    Config { tab_width: 4, use_spaces: true, auto_indent: true }
+}
+
+/// One undo step: `removed` at `at` was replaced by `inserted`.
+struct Change {
+    at: u64
+    removed: str
+    inserted: str
+    before_anchor: u64
+    before_cursor: u64
+    after_anchor: u64
+    after_cursor: u64
+    kind: u8
+}
+
+pub struct Editor {
+    text: str
+    saved: str
+    crlf: bool
+    anchor: u64
+    cursor: u64
+    /// Column that vertical movement tries to return to.
+    goal: Option<u64>
+    config: Config
+    undo_stack: Vec<Change>
+    redo_stack: Vec<Change>
+    /// Whether the newest undo step may still absorb the next keystroke.
+    open: bool
+}
+
+/// A buffer over `source` with the cursor at the start. Any CRLF in it makes the whole
+/// buffer a CRLF one.
+pub fn Editor.new(source: str, move config: Config) -> Editor {
+    let crlf = source.contains("\r\n")
+    let text = normalize(source)
+    Editor {
+        saved: text.clone(),
+        text,
+        crlf,
+        anchor: 0,
+        cursor: 0,
+        goal: .None,
+        config: move config,
+        undo_stack: Vec.new<Change>(),
+        redo_stack: Vec.new<Change>(),
+        open: false,
+    }
+}
+
+/// The text with `\n` line breaks: what positions refer to.
+pub fn Editor.text(e: Editor) -> str {
+    e.text.clone()
+}
+
+/// The text with the line breaks of the source: what to write to disk.
+pub fn Editor.to_text(e: Editor) -> str {
+    if e.crlf { e.text.replace("\n", "\r\n") } else { e.text.clone() }
+}
+
+pub fn Editor.is_crlf(e: Editor) -> bool {
+    e.crlf
+}
+
+pub fn Editor.is_dirty(e: Editor) -> bool {
+    e.text != e.saved
+}
+
+pub fn Editor.mark_saved(mut e: Editor) {
+    e.saved = e.text.clone()
+    e.open = false
+}
+
+pub fn Editor.cursor(e: Editor) -> u64 {
+    e.cursor
+}
+
+/// The fixed end of the selection; equal to `cursor` when nothing is selected.
+pub fn Editor.anchor(e: Editor) -> u64 {
+    e.anchor
+}
+
+/// The selection as `(start, end)`, in text order.
+pub fn Editor.selection(e: Editor) -> (u64, u64) {
+    if e.anchor <= e.cursor { (e.anchor, e.cursor) } else { (e.cursor, e.anchor) }
+}
+
+pub fn Editor.selected_text(e: Editor) -> str {
+    let (a, b) = e.selection()
+    e.text[a..b].clone()
+}
+
+pub fn Editor.select(mut e: Editor, anchor: u64, cursor: u64) {
+    e.anchor = floor_boundary(e.text, anchor)
+    e.cursor = floor_boundary(e.text, cursor)
+    e.goal = .None
+    e.open = false
+}
+
+pub fn Editor.set_cursor(mut e: Editor, at: u64) {
+    e.select(at, at)
+}
+
+pub fn Editor.select_all(mut e: Editor) {
+    e.select(0, e.text.len())
+}
+
+/// Types or pastes `s` over the selection. Single characters typed in a row undo together,
+/// one word (with the spaces after it) at a time.
+pub fn Editor.insert(mut e: Editor, s: str) {
+    let ins = normalize(s)
+    let (a, b) = e.selection()
+    let kind: u8 = if is_one_char(ins) && ins != "\n" { TYPING } else { OTHER }
+    let end = a + ins.len()
+    let _ = e.apply(a, b, ins, end, end, kind)
+}
+
+/// Deletes the selection, or the character before the cursor.
+pub fn Editor.backspace(mut e: Editor) -> bool {
+    let (a, b) = e.selection()
+    if a != b {
+        return e.apply(a, b, "", a, a, OTHER)
+    }
+    if a == 0 {
+        return false
+    }
+    let from = prev_boundary(e.text, a)
+    e.apply(from, a, "", from, from, BACKSPACE)
+}
+
+/// Deletes the selection, or the character after the cursor.
+pub fn Editor.delete_forward(mut e: Editor) -> bool {
+    let (a, b) = e.selection()
+    if a != b {
+        return e.apply(a, b, "", a, a, OTHER)
+    }
+    if a >= e.text.len() {
+        return false
+    }
+    let to = next_boundary(e.text, a)
+    e.apply(a, to, "", a, a, FORWARD_DELETE)
+}
+
+pub fn Editor.delete_word_left(mut e: Editor) -> bool {
+    let (a, b) = e.selection()
+    let from = if a != b { a } else { word_left(e.text, a) }
+    e.apply(from, b, "", from, from, OTHER)
+}
+
+pub fn Editor.delete_word_right(mut e: Editor) -> bool {
+    let (a, b) = e.selection()
+    let to = if a != b { b } else { word_right(e.text, a) }
+    e.apply(a, to, "", a, a, OTHER)
+}
+
+/// Enter. With `auto_indent`, keeps the line's indent, adds a level after `{ [ ( :`, and
+/// between a bracket pair puts the closing one on its own line.
+pub fn Editor.newline(mut e: Editor) {
+    let (a, b) = e.selection()
+    let ins = std.bytes.Bytes.new()
+    ins.push_str("\n")
+    let caret: u64 = 1
+    if e.config.auto_indent {
+        let ls = line_start(e.text, a)
+        let stop = skip_indent(e.text, ls, a)
+        let indent: str = e.text[ls..stop].clone()
+        ins.push_str(indent)
+        let before: u8 = if a > 0 { byte_at(e.text, a - 1) } else { 0u8 }
+        let after: u8 = if b < e.text.len() { byte_at(e.text, b) } else { 0u8 }
+        caret = ins.len()
+        if before == '{' || before == '[' || before == '(' || before == ':' {
+            ins.push_str(indent_unit(e.config))
+            caret = ins.len()
+            if (before == '{' && after == '}') || (before == '[' && after == ']') || (before == '(' && after == ')') {
+                ins.push_str("\n")
+                ins.push_str(indent)
+            }
+        }
+    }
+    let _ = e.apply(a, b, into_text(ins), a + caret, a + caret, OTHER)
+}
+
+pub fn Editor.can_undo(e: Editor) -> bool {
+    e.undo_stack.len() > 0
+}
+
+pub fn Editor.can_redo(e: Editor) -> bool {
+    e.redo_stack.len() > 0
+}
+
+/// Reverts the newest step and restores the selection it started from.
+pub fn Editor.undo(mut e: Editor) -> bool {
+    let .Some(c) = e.undo_stack.try_pop() else { return false }
+    e.text = splice(e.text, c.at, c.at + c.inserted.len(), c.removed)
+    e.anchor = c.before_anchor
+    e.cursor = c.before_cursor
+    e.goal = .None
+    e.open = false
+    e.redo_stack.push(move c)
+    true
+}
+
+pub fn Editor.redo(mut e: Editor) -> bool {
+    let .Some(c) = e.redo_stack.try_pop() else { return false }
+    e.text = splice(e.text, c.at, c.at + c.removed.len(), c.inserted)
+    e.anchor = c.after_anchor
+    e.cursor = c.after_cursor
+    e.goal = .None
+    e.open = false
+    e.undo_stack.push(move c)
+    true
+}
+
+/// Applies the on-save rules as one undoable step and returns the text to write.
+/// `trim_trailing_ws` drops spaces and tabs at line ends; `final_newline` ends a non-empty
+/// text with a line break.
+pub fn Editor.prepare_save(mut e: Editor, trim_trailing_ws: bool, final_newline: bool) -> str {
+    let out = std.bytes.Bytes.with_capacity(e.text.len() + 1)
+    let anchor = e.anchor
+    let cursor = e.cursor
+    let new_anchor: u64 = 0
+    let new_cursor: u64 = 0
+    let len = e.text.len()
+    let ls: u64 = 0
+    loop {
+        let le = line_end(e.text, ls)
+        let keep = le
+        if trim_trailing_ws {
+            while keep > ls && is_blank_byte(byte_at(e.text, keep - 1)) {
+                keep = keep - 1
+            }
+        }
+        let start = out.len()
+        out.push_str(e.text[ls..keep])
+        if anchor >= ls && anchor <= le {
+            new_anchor = start + min_u64(anchor - ls, keep - ls)
+        }
+        if cursor >= ls && cursor <= le {
+            new_cursor = start + min_u64(cursor - ls, keep - ls)
+        }
+        if le == len {
+            break
+        }
+        out.push_str("\n")
+        ls = le + 1
+    }
+    let result = into_text(out)
+    if final_newline && !result.is_empty() && !result.ends_with("\n") {
+        result = "${result}\n"
+    }
+    let _ = e.apply(0, len, result, new_anchor, new_cursor, OTHER)
+    e.open = false
+    e.to_text()
+}
+
+/// Replaces `text[from..to]` with `ins`, leaves the selection at `anchor`/`cursor` and records
+/// the step. Returns false, moving only the selection, when the text would not change.
+fn Editor.apply(mut e: Editor, from: u64, to: u64, ins: str, anchor: u64, cursor: u64, kind: u8) -> bool {
+    let removed: str = e.text[from..to].clone()
+    let before_anchor = e.anchor
+    let before_cursor = e.cursor
+    e.goal = .None
+    if removed == ins {
+        e.anchor = anchor
+        e.cursor = cursor
+        e.open = false
+        return false
+    }
+    e.text = splice(e.text, from, to, ins)
+    e.anchor = anchor
+    e.cursor = cursor
+    e.redo_stack.clear()
+    if e.open && e.undo_stack.len() > 0 && e.merge(from, removed, ins, anchor, cursor, kind) {
+        return true
+    }
+    e.undo_stack.push(Change {
+        at: from,
+        removed,
+        inserted: ins.clone(),
+        before_anchor,
+        before_cursor,
+        after_anchor: anchor,
+        after_cursor: cursor,
+        kind,
+    })
+    if e.undo_stack.len() > UNDO_LIMIT {
+        let _ = e.undo_stack.try_remove(0)
+    }
+    e.open = kind != OTHER
+    true
+}
+
+/// Folds a keystroke into the newest step when it continues it.
+fn Editor.merge(mut e: Editor, from: u64, removed: str, ins: str, anchor: u64, cursor: u64, kind: u8) -> bool {
+    let .Some(c) = e.undo_stack.try_pop() else { return false }
+    let merged = false
+    if c.kind == kind {
+        if kind == TYPING && removed.is_empty() && from == c.at + c.inserted.len() && !starts_word(c.inserted, ins) {
+            c.inserted = "${c.inserted}${ins}"
+            merged = true
+        } else if kind == BACKSPACE && from + removed.len() == c.at {
+            c.removed = "${removed}${c.removed}"
+            c.at = from
+            merged = true
+        } else if kind == FORWARD_DELETE && from == c.at {
+            c.removed = "${c.removed}${removed}"
+            merged = true
+        }
+    }
+    if merged {
+        c.after_anchor = anchor
+        c.after_cursor = cursor
+    }
+    e.undo_stack.push(move c)
+    merged
+}
+
+fn starts_word(typed: str, next: str) -> bool {
+    if typed.is_empty() {
+        return false
+    }
+    let last = byte_at(typed, typed.len() - 1)
+    let first = byte_at(next, 0)
+    is_blank_byte(last) && !is_blank_byte(first)
+}

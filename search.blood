@@ -1,0 +1,152 @@
+/// Plain-text find and replace. Case-insensitive search folds ASCII letters only.
+namespace editor
+
+/// The first match starting at or after `from` (forward), or the last one ending at or before
+/// it (backward), wrapping around when `wrap` is set.
+pub fn find_in(text: str, query: str, from: u64, match_case: bool, forward: bool, wrap: bool) -> Option<(u64, u64)> {
+    if query.is_empty() || query.len() > text.len() {
+        return .None
+    }
+    let at = floor_boundary(text, from)
+    let hit: Option<u64> = .None
+    if forward {
+        hit = scan_forward(text, query, at, match_case)
+        if wrap && hit.is_none() {
+            hit = scan_forward(text, query, 0, match_case)
+        }
+    } else {
+        hit = scan_backward(text, query, at, match_case)
+        if wrap && hit.is_none() {
+            hit = scan_backward(text, query, text.len(), match_case)
+        }
+    }
+    if hit is .Some(p) {
+        .Some((p, p + query.len()))
+    } else {
+        .None
+    }
+}
+
+/// Non-overlapping matches in the whole text.
+pub fn Editor.count_matches(e: Editor, query: str, match_case: bool) -> u64 {
+    if query.is_empty() {
+        return 0
+    }
+    let q = normalize(query)
+    let n: u64 = 0
+    let from: u64 = 0
+    while scan_forward(e.text, q, from, match_case) is .Some(p) {
+        n = n + 1
+        from = p + q.len()
+    }
+    n
+}
+
+/// Selects the next match after the selection (or the previous one before it), wrapping.
+pub fn Editor.find(mut e: Editor, query: str, match_case: bool, forward: bool) -> bool {
+    let q = normalize(query)
+    let (a, b) = e.selection()
+    let from = if forward { b } else { a }
+    let .Some(m) = find_in(e.text, q, from, match_case, forward, true) else { return false }
+    let (start, end) = m
+    e.select(start, end)
+    true
+}
+
+/// Replaces the selection if it is a match, then selects the next one. Returns whether it
+/// replaced anything; with no match selected it only moves to the next one.
+pub fn Editor.replace_next(mut e: Editor, query: str, with: str, match_case: bool) -> bool {
+    let q = normalize(query)
+    let (a, b) = e.selection()
+    let replaced = false
+    if !q.is_empty() && b - a == q.len() && matches_case(e.text, a, q, match_case) {
+        let ins = normalize(with)
+        let end = a + ins.len()
+        let _ = e.apply(a, b, ins, end, end, OTHER)
+        replaced = true
+    }
+    let _ = e.find(q, match_case, true)
+    replaced
+}
+
+/// Replaces every match as one undo step and returns how many there were.
+pub fn Editor.replace_all(mut e: Editor, query: str, with: str, match_case: bool) -> u64 {
+    if query.is_empty() {
+        return 0
+    }
+    let q = normalize(query)
+    let ins = normalize(with)
+    let out = std.bytes.Bytes.with_capacity(e.text.len())
+    let done: u64 = 0
+    let n: u64 = 0
+    let cursor = e.cursor
+    let new_cursor: u64 = 0
+    let placed = false
+    while scan_forward(e.text, q, done, match_case) is .Some(p) {
+        if !placed && cursor < p + q.len() {
+            new_cursor = out.len() + (if cursor < p { cursor - done } else { p - done })
+            placed = true
+        }
+        out.push_str(e.text[done..p])
+        out.push_str(ins)
+        done = p + q.len()
+        n = n + 1
+    }
+    if n == 0 {
+        return 0
+    }
+    if !placed {
+        new_cursor = out.len() + (cursor - done)
+    }
+    out.push_str(e.text[done..e.text.len()])
+    let result = into_text(out)
+    let _ = e.apply(0, e.text.len(), result, new_cursor, new_cursor, OTHER)
+    n
+}
+
+fn lower_ascii(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+}
+
+/// Whether `query` occurs at byte `at`; the caller keeps it within bounds.
+fn matches_case(text: str, at: u64, query: str, match_case: bool) -> bool {
+    if match_case {
+        return text.matches_at(at, query)
+    }
+    let hay = std.bytes.of_str(text)
+    let needle = std.bytes.of_str(query)
+    let i: u64 = 0
+    while i < needle.len() {
+        if lower_ascii(hay[at + i]) != lower_ascii(needle[i]) {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+fn scan_forward(text: str, query: str, from: u64, match_case: bool) -> Option<u64> {
+    let p = from
+    while p + query.len() <= text.len() {
+        if matches_case(text, p, query, match_case) {
+            return .Some(p)
+        }
+        p = p + 1
+    }
+    .None
+}
+
+/// The last match lying entirely before `end`.
+fn scan_backward(text: str, query: str, end: u64, match_case: bool) -> Option<u64> {
+    if end < query.len() {
+        return .None
+    }
+    let p = end - query.len() + 1
+    while p > 0 {
+        p = p - 1
+        if matches_case(text, p, query, match_case) {
+            return .Some(p)
+        }
+    }
+    .None
+}

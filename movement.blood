@@ -1,0 +1,107 @@
+/// Cursor movement. `extend` keeps the anchor, as Shift does.
+namespace editor
+
+/// One character left; without `extend`, a selection collapses to its start.
+pub fn Editor.move_left(mut e: Editor, extend: bool) {
+    let (a, b) = e.selection()
+    let to = if !extend && a != b { a } else { prev_boundary(e.text, e.cursor) }
+    e.move_to(to, extend)
+}
+
+/// One character right; without `extend`, a selection collapses to its end.
+pub fn Editor.move_right(mut e: Editor, extend: bool) {
+    let (a, b) = e.selection()
+    let to = if !extend && a != b { b } else { next_boundary(e.text, e.cursor) }
+    e.move_to(to, extend)
+}
+
+pub fn Editor.move_word_left(mut e: Editor, extend: bool) {
+    let to = word_left(e.text, e.cursor)
+    e.move_to(to, extend)
+}
+
+pub fn Editor.move_word_right(mut e: Editor, extend: bool) {
+    let to = word_right(e.text, e.cursor)
+    e.move_to(to, extend)
+}
+
+pub fn Editor.move_line_start(mut e: Editor, extend: bool) {
+    let to = line_start(e.text, e.cursor)
+    e.move_to(to, extend)
+}
+
+pub fn Editor.move_line_end(mut e: Editor, extend: bool) {
+    let to = line_end(e.text, e.cursor)
+    e.move_to(to, extend)
+}
+
+pub fn Editor.move_doc_start(mut e: Editor, extend: bool) {
+    e.move_to(0, extend)
+}
+
+pub fn Editor.move_doc_end(mut e: Editor, extend: bool) {
+    e.move_to(e.text.len(), extend)
+}
+
+/// One line up, keeping the column across shorter lines. On the first line, goes to its start.
+pub fn Editor.move_up(mut e: Editor, extend: bool) {
+    let ls = line_start(e.text, e.cursor)
+    let column = e.goal ?? count_chars(e.text, ls, e.cursor)
+    let to: u64 = 0
+    if ls > 0 {
+        let prev = line_start(e.text, ls - 1)
+        to = advance_chars(e.text, prev, column, ls - 1)
+    }
+    e.move_to(to, extend)
+    e.goal = .Some(column)
+}
+
+/// One line down, keeping the column. On the last line, goes to its end.
+pub fn Editor.move_down(mut e: Editor, extend: bool) {
+    let ls = line_start(e.text, e.cursor)
+    let le = line_end(e.text, e.cursor)
+    let column = e.goal ?? count_chars(e.text, ls, e.cursor)
+    let to = e.text.len()
+    if le < e.text.len() {
+        to = advance_chars(e.text, le + 1, column, line_end(e.text, le + 1))
+    }
+    e.move_to(to, extend)
+    e.goal = .Some(column)
+}
+
+/// Puts the cursor at the start of 1-based `line`, clamped to the last line.
+pub fn Editor.goto_line(mut e: Editor, line: u64) {
+    let at: u64 = 0
+    let n: u64 = 1
+    while n < line {
+        let le = line_end(e.text, at)
+        if le == e.text.len() {
+            break
+        }
+        at = le + 1
+        n = n + 1
+    }
+    e.set_cursor(at)
+}
+
+/// The cursor as 1-based `(line, column)`, the column counted in characters.
+pub fn Editor.line_column(e: Editor) -> (u64, u64) {
+    let line: u64 = 1
+    let i: u64 = 0
+    while i < e.cursor {
+        if byte_at(e.text, i) == '\n' {
+            line = line + 1
+        }
+        i = i + 1
+    }
+    (line, count_chars(e.text, line_start(e.text, e.cursor), e.cursor) + 1)
+}
+
+pub fn Editor.line_count(e: Editor) -> u64 {
+    e.text.count("\n") + 1
+}
+
+fn Editor.move_to(mut e: Editor, to: u64, extend: bool) {
+    let anchor = if extend { e.anchor } else { to }
+    e.select(anchor, to)
+}

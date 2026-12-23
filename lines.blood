@@ -1,0 +1,203 @@
+/// Operations on the lines touched by the selection. A selection ending right after a line
+/// break does not touch the following line.
+namespace editor
+
+/// Tab: with no selection, inserts up to the next tab stop; otherwise indents every
+/// non-empty line of the selection and selects them.
+pub fn Editor.indent(mut e: Editor) -> bool {
+    let (a, b) = e.selection()
+    if a == b {
+        let ins: str = "\t"
+        if e.config.use_spaces {
+            let width = tab_width(e.config)
+            let column = count_chars(e.text, line_start(e.text, a), a)
+            ins = " ".repeat(width - column % width)
+        }
+        let end = a + ins.len()
+        return e.apply(a, a, ins, end, end, OTHER)
+    }
+    let (bs, be) = e.block()
+    let unit = indent_unit(e.config)
+    let out = std.bytes.Bytes.new()
+    let ls = bs
+    loop {
+        let le = line_end(e.text, ls)
+        if le > ls {
+            out.push_str(unit)
+        }
+        out.push_str(e.text[ls..le])
+        if le >= be {
+            break
+        }
+        out.push_str("\n")
+        ls = le + 1
+    }
+    let new_text = into_text(out)
+    let end = bs + new_text.len()
+    e.apply(bs, be, new_text, bs, end, OTHER)
+}
+
+/// Shift+Tab: removes one tab, or up to `tab_width` spaces, from each line.
+pub fn Editor.outdent(mut e: Editor) -> bool {
+    let (a, b) = e.selection()
+    let (bs, be) = e.block()
+    let width = tab_width(e.config)
+    let out = std.bytes.Bytes.new()
+    let first_removed: u64 = 0
+    let ls = bs
+    loop {
+        let le = line_end(e.text, ls)
+        let from = ls
+        if from < le && byte_at(e.text, from) == '\t' {
+            from = from + 1
+        } else {
+            while from < le && from - ls < width && byte_at(e.text, from) == ' ' {
+                from = from + 1
+            }
+        }
+        if ls == bs {
+            first_removed = from - ls
+        }
+        out.push_str(e.text[from..le])
+        if le >= be {
+            break
+        }
+        out.push_str("\n")
+        ls = le + 1
+    }
+    let new_text = into_text(out)
+    if a == b {
+        let at = if a - bs > first_removed { a - first_removed } else { bs }
+        return e.apply(bs, be, new_text, at, at, OTHER)
+    }
+    let end = bs + new_text.len()
+    e.apply(bs, be, new_text, bs, end, OTHER)
+}
+
+/// Comments the lines with `prefix` at their smallest indent, or uncomments them when every
+/// non-blank line already starts with it. Blank lines are left alone.
+pub fn Editor.toggle_comment(mut e: Editor, prefix: str) -> bool {
+    if prefix.is_empty() {
+        return false
+    }
+    let (bs, be) = e.block()
+    let all = true
+    let any = false
+    let min_indent: u64 = 0
+    let ls = bs
+    loop {
+        let le = line_end(e.text, ls)
+        let body = skip_indent(e.text, ls, le)
+        if body < le {
+            if !e.text.matches_at(body, prefix) {
+                all = false
+            }
+            if !any || body - ls < min_indent {
+                min_indent = body - ls
+            }
+            any = true
+        }
+        if le >= be {
+            break
+        }
+        ls = le + 1
+    }
+    if !any {
+        return false
+    }
+    let out = std.bytes.Bytes.new()
+    ls = bs
+    loop {
+        let le = line_end(e.text, ls)
+        let body = skip_indent(e.text, ls, le)
+        if body == le {
+            out.push_str(e.text[ls..le])
+        } else if all {
+            let rest = body + prefix.len()
+            if rest < le && byte_at(e.text, rest) == ' ' {
+                rest = rest + 1
+            }
+            out.push_str(e.text[ls..body])
+            out.push_str(e.text[rest..le])
+        } else {
+            out.push_str(e.text[ls..ls + min_indent])
+            out.push_str(prefix)
+            out.push_str(" ")
+            out.push_str(e.text[ls + min_indent..le])
+        }
+        if le >= be {
+            break
+        }
+        out.push_str("\n")
+        ls = le + 1
+    }
+    let new_text = into_text(out)
+    let end = bs + new_text.len()
+    e.apply(bs, be, new_text, bs, end, OTHER)
+}
+
+/// Copies the lines below themselves and moves the selection to the copy.
+pub fn Editor.duplicate_lines(mut e: Editor) {
+    let (a, b) = e.selection()
+    let (bs, be) = e.block()
+    let copy: str = "\n${e.text[bs..be]}"
+    let shift = copy.len()
+    let _ = e.apply(be, be, copy, a + shift, b + shift, OTHER)
+}
+
+pub fn Editor.delete_lines(mut e: Editor) -> bool {
+    let (bs, be) = e.block()
+    if be < e.text.len() {
+        e.apply(bs, be + 1, "", bs, bs, OTHER)
+    } else if bs > 0 {
+        e.apply(bs - 1, be, "", bs - 1, bs - 1, OTHER)
+    } else {
+        e.apply(0, be, "", 0, 0, OTHER)
+    }
+}
+
+pub fn Editor.move_lines_up(mut e: Editor) -> bool {
+    let (a, b) = e.selection()
+    let (bs, be) = e.block()
+    if bs == 0 {
+        return false
+    }
+    let ps = line_start(e.text, bs - 1)
+    let shift = bs - ps
+    let swapped: str = "${e.text[bs..be]}\n${e.text[ps..bs - 1]}"
+    e.apply(ps, be, swapped, a - shift, b - shift, OTHER)
+}
+
+pub fn Editor.move_lines_down(mut e: Editor) -> bool {
+    let (a, b) = e.selection()
+    let (bs, be) = e.block()
+    let len = e.text.len()
+    if be >= len {
+        return false
+    }
+    let ne = line_end(e.text, be + 1)
+    let shift = ne - be
+    let swapped: str = "${e.text[be + 1..ne]}\n${e.text[bs..be]}"
+    e.apply(bs, ne, swapped, min_u64(a + shift, len), min_u64(b + shift, len), OTHER)
+}
+
+/// `(start, end)` of the lines touched by the selection, without the last line break.
+fn Editor.block(e: Editor) -> (u64, u64) {
+    let (a, b) = e.selection()
+    let last = if b > a && byte_at(e.text, b - 1) == '\n' { b - 1 } else { b }
+    (line_start(e.text, a), line_end(e.text, last))
+}
+
+fn tab_width(config: Config) -> u64 {
+    if config.tab_width < 1 {
+        1
+    } else if config.tab_width > 16 {
+        16
+    } else {
+        config.tab_width
+    }
+}
+
+fn indent_unit(config: Config) -> str {
+    if config.use_spaces { " ".repeat(tab_width(config)) } else { "\t".clone() }
+}
