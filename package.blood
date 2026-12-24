@@ -1,5 +1,6 @@
 /// The headless core of a code editor: buffer, selection, undo, search and line operations.
 Package {
     name: "editor"
+    version: "0.1.1"
     src: "."
 }

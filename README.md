@@ -6,11 +6,11 @@ Requires Blood 0.0.19. Blood is pre-alpha, so expect this library to change with
 
 ## Install
 
-In your `package.blood` (replace `OWNER` with the account that hosts the repository):
+In your `package.blood`:
 
 ```blood
 deps: [
-    Dep { name: "editor", source: .Git { url: "https://github.com/OWNER/blood-editor", tag: "v0.1.1" } }
+    Dep { name: "editor", source: .Git { url: "https://github.com/msalexms/blood-editor", tag: "v0.1.1" } }
 ]
 ```
 
