@@ -2,7 +2,7 @@
 
 # blood-editor
 
-[![CI](https://github.com/msalexms/blood-editor/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/msalexms/blood-editor/actions/workflows/test.yml) [![Release](https://img.shields.io/github/v/release/msalexms/blood-editor?color=d3202f)](https://github.com/msalexms/blood-editor/releases) ![Blood 0.0.19](https://img.shields.io/badge/Blood-0.0.19-d3202f) ![Platforms: Windows and Linux](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-grey) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-grey)](LICENSE)
+[![CI](https://github.com/msalexms/blood-editor/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/msalexms/blood-editor/actions/workflows/test.yml) [![Release](https://img.shields.io/github/v/release/msalexms/blood-editor?color=d3202f)](https://github.com/msalexms/blood-editor/releases) ![Blood 0.0.23](https://img.shields.io/badge/Blood-0.0.23-d3202f) ![Platforms: Windows and Linux](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-grey) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-grey)](LICENSE)
 
 **A headless code editor core for Blood: the text buffer and everything that edits it.**
 
@@ -24,11 +24,11 @@ In your `package.blood`:
 
 ```blood
 deps: [
-    Dep { name: "editor", source: .Git { url: "https://github.com/msalexms/blood-editor", tag: "v0.1.1" } }
+    Dep { name: "editor", source: .Git { url: "https://github.com/msalexms/blood-editor", tag: "v0.1.2" } }
 ]
 ```
 
-Then run `blood pkg lock`. Requires Blood 0.0.19. Blood is pre-alpha, so expect this library to change with it.
+Then run `blood pkg lock`. Requires Blood 0.0.23. With Blood 0.0.19, use [`v0.1.1`](https://github.com/msalexms/blood-editor/tree/v0.1.1). Blood is pre-alpha, so expect this library to change with it.
 
 ## Quick start
 
